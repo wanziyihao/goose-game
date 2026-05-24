@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-<title>收纳大鹅 - 整理治愈小游戏</title>
+<title>收纳大鹅 V6 - 每日挑战</title>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 body{
@@ -47,6 +47,13 @@ canvas{display:block;border-radius:12px;box-shadow:0 0 40px rgba(0,0,0,.5)}
 .btn-share{background:#5b8c5a;color:#fff;box-shadow:0 4px 15px rgba(91,140,90,.35)}
 .btn-magnet{background:#ffd93d;color:#333}
 .hidden{display:none !important}
+.lb-row{display:flex;align-items:center;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.08);font-size:.9rem;color:#eee}
+.lb-row.me{background:rgba(255,217,61,.12);border-radius:8px}
+.lb-rank{width:28px;font-weight:700;color:#ffd93d;text-align:center}
+.lb-avatar{width:30px;height:30px;border-radius:50%;margin:0 8px;background:rgba(255,255,255,.1);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:1rem}
+.lb-name{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lb-stars{font-weight:600;color:#ffd93d;white-space:nowrap}
+.lb-loading{text-align:center;color:#888;padding:20px}
 </style>
 </head>
 <body>
@@ -60,7 +67,12 @@ canvas{display:block;border-radius:12px;box-shadow:0 0 40px rgba(0,0,0,.5)}
       <div style="font-size:3rem">🦢</div>
       <h2>收纳大鹅</h2>
       <p style="color:#aaa;margin:8px 0 20px">把散乱的物品拖到正确位置！</p>
-      <button class="btn btn-primary" onclick="startGame()">开始游戏</button>
+      <p id="achieveCount" style="color:#ffd93d;font-size:.8rem;margin-bottom:4px"></p>
+      <button class="btn btn-primary" id="btnStart" onclick="startGame()">开始游戏</button>
+      <button class="btn btn-primary hidden" id="btnContinue" onclick="continueGame()" style="background:#4ecdc4;box-shadow:0 4px 15px rgba(78,205,196,.35)">继续游戏</button>
+      <button class="btn btn-secondary hidden" id="btnReset" onclick="resetProgress()" style="font-size:.8rem;padding:8px">重新开始</button>
+      <button class="btn btn-secondary" onclick="showLeaderboard()" style="margin-top:8px">🏆 排行榜</button>
+      <button class="btn btn-secondary" onclick="startDailyChallenge()" style="margin-top:4px;background:rgba(255,217,61,.2);color:#ffd93d">📅 每日挑战</button>
     </div>
   </div>
 
@@ -97,6 +109,16 @@ canvas{display:block;border-radius:12px;box-shadow:0 0 40px rgba(0,0,0,.5)}
       <button class="btn btn-primary" onclick="startGame()">再来一次</button>
     </div>
   </div>
+
+  <!-- 排行榜界面 -->
+  <div class="overlay hidden" id="leaderboardScreen">
+    <div class="panel" style="max-width:320px">
+      <h2>🏆 好友排行</h2>
+      <p class="info" id="lbMyRank" style="margin:4px 0"></p>
+      <div id="leaderboardList" style="max-height:260px;overflow-y:auto;margin:8px 0;text-align:left"></div>
+      <button class="btn btn-secondary" onclick="hideLeaderboard()">关闭</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -126,8 +148,8 @@ function beep(freq, dur, type='sine', vol=.08) {
   o.connect(g);g.connect(audioCtx.destination);
   o.start(t);o.stop(t+dur);
 }
-function sfxCorrect() { beep(880,.12);setTimeout(()=>beep(1100,.1),80); }
-function sfxWrong() { beep(180,.2,'triangle'); }
+function sfxCorrect(combo){var p=880+(combo||0)*80;beep(p,.12);setTimeout(function(){beep(p+220+(combo||0)*40,.1)},70);}
+function sfxWrong(){beep(150,.25,'triangle',.12);setTimeout(function(){beep(100,.25,'triangle',.08)},60);}
 function sfxWin() { beep(523,.15);setTimeout(()=>beep(659,.15),120);setTimeout(()=>beep(784,.2),240); }
 function sfxTick() { beep(200,.05,'square',.02); }
 
@@ -135,6 +157,8 @@ function sfxTick() { beep(200,.05,'square',.02); }
 // Slot area: y=457..667 (210px). Slot=56px.
 const RY=[476,540,604];
 const SX={
+  '8':[4,53,102,151,200,249,298,347],
+  '7':[8,61,114,167,220,273,326],
   '6':[12,71,130,189,248,307],
   '5':[20,88,156,224,292],
   '4':[28,110,192,274],
@@ -155,6 +179,139 @@ function mkslots(...specs){ // specs: ry,count,rowIdx  or  ry,{x}xN
 function s18(){ return mkslots(RY[0],6, RY[1],6, RY[2],6); }
 function s17(){ return mkslots(RY[0],6, RY[1],6, RY[2],5); }
 function s16(){ return mkslots(RY[0],6, RY[1],5, RY[2],5); }
+
+// ========== DAILY CHALLENGE ==========
+// Seeded PRNG (mulberry32)
+function seededRandom(seed){
+  var t = seed + 0x6D2B79F5;
+  t = Math.imul(t ^ t>>>15, t | 1);
+  t ^= t + Math.imul(t ^ t>>>7, t | 61);
+  return ((t ^ t>>>14) >>> 0) / 4294967296;
+}
+function getDailySeed(){
+  var d = new Date();
+  return d.getFullYear()*10000 + (d.getMonth()+1)*100 + d.getDate();
+}
+function getDailyDateStr(){
+  var d = new Date();
+  return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate();
+}
+function getNextDailyStr(){
+  var d = new Date();
+  d.setDate(d.getDate()+1);
+  d.setHours(0,0,0,0);
+  var now = new Date();
+  var diff = d.getTime() - now.getTime();
+  var h = Math.floor(diff/3600000);
+  var m = Math.floor((diff%3600000)/60000);
+  return h+'时'+m+'分后更新';
+}
+// Item pool for daily generation
+const DAILY_ITEMS = [
+  {n:'口红',e:'💄',c:'#ff4757'},{n:'粉饼',e:'🪞',c:'#ffd8be'},{n:'刷子',e:'🖌️',c:'#e8b86d'},
+  {n:'香水',e:'🧴',c:'#d4a5ff'},{n:'眼影',e:'👁️',c:'#ffb8c6'},{n:'梳子',e:'🪮',c:'#c4956a'},
+  {n:'铅笔',e:'✏️',c:'#ffd93d'},{n:'橡皮',e:'🧹',c:'#ff7675'},{n:'尺子',e:'📏',c:'#74b9ff'},
+  {n:'剪刀',e:'✂️',c:'#dfe6e9'},{n:'书本',e:'📖',c:'#55a3ab'},{n:'胶水',e:'🧴',c:'#fff'},
+  {n:'碗',e:'🍚',c:'#fff'},{n:'筷子',e:'🥢',c:'#c4956a'},{n:'勺子',e:'🥄',c:'#dfe6e9'},
+  {n:'杯子',e:'🥛',c:'#74b9ff'},{n:'盘子',e:'🍽️',c:'#fff'},{n:'叉子',e:'🍴',c:'#b2bec3'},
+  {n:'钥匙',e:'🔑',c:'#ffd93d'},{n:'硬币',e:'🪙',c:'#ffeaa7'},{n:'手机',e:'📱',c:'#2d3436'},
+  {n:'手表',e:'⌚',c:'#ffd8be'},{n:'眼镜',e:'👓',c:'#4a69bd'},{n:'帽子',e:'🎩',c:'#2d2d2d'},
+  {n:'T恤',e:'👕',c:'#74b9ff'},{n:'袜子',e:'🧦',c:'#ff7675'},{n:'围巾',e:'🧣',c:'#ff6348'},
+  {n:'积木',e:'🧱',c:'#ff9ff3'},{n:'娃娃',e:'🪆',c:'#ffb8c6'},{n:'小车',e:'🚗',c:'#ff4757'},
+  {n:'篮球',e:'🏀',c:'#ff6348'},{n:'足球',e:'⚽',c:'#2d2d2d'},{n:'吉他',e:'🎸',c:'#c4956a'},
+  {n:'画笔',e:'🖌️',c:'#ff6b6b'},{n:'颜料',e:'🎨',c:'#ff9ff3'},{n:'花盆',e:'🪴',c:'#55efc4'},
+  {n:'种子',e:'🌱',c:'#00b894'},{n:'贝壳',e:'🐚',c:'#ffb8c6'},{n:'星星',e:'⭐',c:'#ffd93d'},
+  {n:'皇冠',e:'👑',c:'#ffd93d'},{n:'宝石',e:'💎',c:'#74b9ff'},{n:'金币',e:'🪙',c:'#ffd93d'},
+  {n:'铃铛',e:'🔔',c:'#ffd93d'},{n:'蝴蝶',e:'🦋',c:'#a29bfe'},
+];
+const DAILY_BGS = [
+  ['#2d1f24','#1f1418'],['#1a2a38','#0f1a24'],['#2d1f28','#1f141a'],
+  ['#1a2d1a','#0f1f0f'],['#1f1a2d','#14101f'],['#2d2a1f','#1f1a14'],
+  ['#2d1f1f','#1f1414'],['#1a252d','#0f1a1f'],
+];
+function generateDailyLevel(){
+  var seed = getDailySeed();
+  var rng = seededRandom;
+  var s = seed;
+  function r(){ var v=rng(s); s=s*16807+1; return v; }
+  // Pick n items (12-16)
+  var n = 12 + Math.floor(r()*5);
+  // Shuffle and pick items
+  var pool = DAILY_ITEMS.slice();
+  for(var i=pool.length-1;i>0;i--){ var j=Math.floor(r()*(i+1)); var tmp=pool[i];pool[i]=pool[j];pool[j]=tmp; }
+  var items = pool.slice(0, n);
+  // Generate slots
+  var rows = [];
+  if(n<=12) rows = [4,4,4];
+  else if(n<=14) rows = [5,5,4];
+  else if(n<=15) rows = [5,5,5];
+  else rows = [6,5,5];
+  var slots = [];
+  for(var ri=0;ri<rows.length;ri++){
+    var cnt = rows[ri];
+    var xs = SX[''+cnt];
+    for(var xi=0;xi<cnt;xi++) slots.push({x:xs[xi],y:RY[ri]});
+  }
+  // Time: harder = less time per item
+  var time = Math.floor(n * (2.2 + r()*1.2));
+  var bg = DAILY_BGS[Math.floor(r()*DAILY_BGS.length)];
+  return {
+    name:'每日挑战 '+getDailyDateStr(),
+    time:time, color:'#fff0e0', bg1:bg[0], bg2:bg[1],
+    slots:slots, items:items,
+    isDaily:true
+  };
+}
+function loadDailyBest(){
+  try {
+    var raw = localStorage.getItem('goose_daily');
+    if(raw){
+      var data = JSON.parse(raw);
+      if(data.date === getDailyDateStr()){
+        state.dailyScore = data.score || 0;
+        state.dailyDate = data.date;
+      } else {
+        state.dailyScore = 0;
+        state.dailyDate = '';
+      }
+    }
+  } catch(e) { state.dailyScore=0; }
+}
+function saveDailyBest(stars){
+  var score = stars*100 + Math.floor(state.timeLeft*10);
+  if(score > state.dailyScore){
+    state.dailyScore = score;
+    state.dailyDate = getDailyDateStr();
+    try { localStorage.setItem('goose_daily', JSON.stringify({score:score,date:state.dailyDate})); } catch(e) {}
+  }
+}
+function startDailyChallenge(){
+  initAudio();
+  hideAllOverlays();
+  state.dailyMode = true;
+  state.totalScore = 0;
+  state.levelsCleared = 0;
+  loadDailyBest();
+  var L = generateDailyLevel();
+  state.level = L;
+  state.levelIdx = -1; // special: daily
+  initLevelDaily(L);
+}
+
+// ========== ACHIEVEMENTS ==========
+const ACHIEVEMENTS = {
+  perfect_clear: {name:'完美通关',desc:'剩余50%以上时间通关',icon:'💎',color:'#74b9ff'},
+  speed_demon:   {name:'闪电手',desc:'剩余70%以上时间通关',icon:'⚡',color:'#ffd93d'},
+  combo_king:    {name:'连击大师',desc:'达成5连击',icon:'🔥',color:'#ff6348'},
+  combo_god:     {name:'连击之神',desc:'达成10连击',icon:'💥',color:'#ff4757'},
+  first_clear:   {name:'初出茅庐',desc:'首次通关',icon:'🌟',color:'#55efc4'},
+  half_way:      {name:'半程达人',desc:'通过12关',icon:'🏅',color:'#ff9ff3'},
+  all_clear:     {name:'全通王者',desc:'25关全部通关',icon:'👑',color:'#ffd93d'},
+  no_miss:       {name:'零失误',desc:'一关内0次错误放置',icon:'🎯',color:'#a29bfe'},
+};
+function s20(){ return mkslots(RY[0],7, RY[1],7, RY[2],6); }
+function s22(){ return mkslots(RY[0],8, RY[1],7, RY[2],7); }
+function s15(){ return mkslots(RY[0],5, RY[1],5, RY[2],5); }
 
 const LEVELS = [
   // === 入门 (5.6s/item ~ 4.1s/item) ===
@@ -446,6 +603,85 @@ const LEVELS = [
       {n:'骰子',e:'🎲',c:'#fff'},{n:'筹码',e:'🪙',c:'#ff6348'},
     ]
   },
+
+  // === 高手 (2.0s/item ~ 1.5s/item) ===
+  { // 21 - 浴室
+    name:'浴室', time:24, color:'#e0f0ff', bg1:'#1a2a38', bg2:'#0f1a24',
+    slots:s16(),
+    items:[
+      {n:'浴巾',e:'🛁',c:'#74b9ff'},{n:'沐浴露',e:'🧴',c:'#a29bfe'},
+      {n:'洗发水',e:'🧪',c:'#6c5ce7'},{n:'香皂',e:'🧼',c:'#ffd8be'},
+      {n:'牙刷',e:'🪥',c:'#4ecdc4'},{n:'牙膏',e:'🦷',c:'#fff'},
+      {n:'剃须刀',e:'🪒',c:'#b2bec3'},{n:'梳子',e:'🪮',c:'#c4956a'},
+      {n:'浴球',e:'🛁',c:'#ff9ff3'},{n:'毛巾',e:'🧻',c:'#dfe6e9'},
+      {n:'润肤露',e:'🧴',c:'#ffeaa7'},{n:'发带',e:'🎀',c:'#fd79a8'},
+      {n:'磨脚石',e:'🪨',c:'#8395a7'},{n:'浴帽',e:'🎭',c:'#55efc4'},
+      {n:'指甲刀',e:'✂️',c:'#dfe6e9'},{n:'棉签',e:'🪥',c:'#fff'},
+    ]
+  },
+  { // 22 - 画室
+    name:'画室', time:23, color:'#ffe8f0', bg1:'#2d1f28', bg2:'#1f141a',
+    slots:s18(),
+    items:[
+      {n:'画笔',e:'🖌️',c:'#ff6b6b'},{n:'颜料',e:'🎨',c:'#ff9ff3'},
+      {n:'调色板',e:'🖼️',c:'#c4956a'},{n:'画布',e:'🖼️',c:'#fff'},
+      {n:'铅笔',e:'✏️',c:'#ffd93d'},{n:'橡皮',e:'🧹',c:'#ff7675'},
+      {n:'尺子',e:'📏',c:'#74b9ff'},{n:'胶带',e:'📎',c:'#55efc4'},
+      {n:'剪刀',e:'✂️',c:'#dfe6e9'},{n:'蜡笔',e:'🖍️',c:'#ff6348'},
+      {n:'水彩',e:'💧',c:'#4ecdc4'},{n:'炭笔',e:'⬛',c:'#2d2d2d'},
+      {n:'画架',e:'🎨',c:'#c4956a'},{n:'墨水',e:'🖋️',c:'#2d3436'},
+      {n:'粉彩',e:'🌸',c:'#ffb8c6'},{n:'马克笔',e:'🖊️',c:'#6c5ce7'},
+      {n:'速写本',e:'📒',c:'#ffeaa7'},{n:'颜料刀',e:'🔪',c:'#b2bec3'},
+    ]
+  },
+  { // 23 - 花园
+    name:'花园', time:22, color:'#e0ffe0', bg1:'#1a2d1a', bg2:'#0f1f0f',
+    slots:s18(),
+    items:[
+      {n:'花盆',e:'🪴',c:'#55efc4'},{n:'喷壶',e:'💦',c:'#74b9ff'},
+      {n:'铲子',e:'🪏',c:'#c4956a'},{n:'种子',e:'🌱',c:'#00b894'},
+      {n:'手套',e:'🧤',c:'#ffd8be'},{n:'剪刀',e:'✂️',c:'#dfe6e9'},
+      {n:'肥料',e:'💩',c:'#8B6914'},{n:'标签',e:'🏷️',c:'#fff'},
+      {n:'水管',e:'🪱',c:'#00cec9'},{n:'草帽',e:'👒',c:'#ffeaa7'},
+      {n:'耙子',e:'🪮',c:'#b2bec3'},{n:'花洒',e:'🚿',c:'#a29bfe'},
+      {n:'盆栽',e:'🪴',c:'#ff7675'},{n:'篱笆',e:'🏗️',c:'#c4956a'},
+      {n:'风车',e:'🎐',c:'#ff9ff3'},{n:'石头',e:'🪨',c:'#8395a7'},
+      {n:'蘑菇',e:'🍄',c:'#ff6348'},{n:'四叶草',e:'🍀',c:'#00b894'},
+    ]
+  },
+  { // 24 - 音乐会
+    name:'音乐会', time:20, color:'#f0e0ff', bg1:'#1f1a2d', bg2:'#14101f',
+    slots:s20(),
+    items:[
+      {n:'吉他拨片',e:'🎸',c:'#ffd93d'},{n:'鼓棒',e:'🥁',c:'#c4956a'},
+      {n:'口琴',e:'🎵',c:'#b2bec3'},{n:'铃鼓',e:'🥁',c:'#ff9ff3'},
+      {n:'音叉',e:'🔔',c:'#ffeaa7'},{n:'节拍器',e:'⏱️',c:'#2d2d2d'},
+      {n:'谱架',e:'🎼',c:'#2d3436'},{n:'哨子',e:'🪈',c:'#fff'},
+      {n:'琴弦',e:'🎻',c:'#dfe6e9'},{n:'松香',e:'🪨',c:'#ffd8be'},
+      {n:'指挥棒',e:'🪄',c:'#fff'},{n:'耳机',e:'🎧',c:'#6c5ce7'},
+      {n:'麦克风',e:'🎤',c:'#4a69bd'},{n:'音箱',e:'🔊',c:'#2d2d2d'},
+      {n:'调音器',e:'📻',c:'#55a3ab'},{n:'变调夹',e:'🔧',c:'#b2bec3'},
+      {n:'沙锤',e:'🎵',c:'#ff6348'},{n:'三角铁',e:'🔺',c:'#ffeaa7'},
+      {n:'笛子',e:'🪈',c:'#c4956a'},{n:'乐谱',e:'📄',c:'#fff'},
+    ]
+  },
+  { // 25 - 大鹅的收藏
+    name:'大鹅的收藏', time:18, color:'#fff0e0', bg1:'#2d2a1f', bg2:'#1f1a14',
+    slots:s22(),
+    items:[
+      {n:'鹅毛',e:'🪶',c:'#fff'},{n:'鹅蛋',e:'🥚',c:'#ffeaa7'},
+      {n:'贝壳',e:'🐚',c:'#ffb8c6'},{n:'羽毛',e:'🪶',c:'#dfe6e9'},
+      {n:'珍珠',e:'🫧',c:'#fff'},{n:'鹅卵石',e:'🪨',c:'#8395a7'},
+      {n:'星星',e:'⭐',c:'#ffd93d'},{n:'月亮',e:'🌙',c:'#ffeaa7'},
+      {n:'彩虹',e:'🌈',c:'#ff9ff3'},{n:'云朵',e:'☁️',c:'#fff'},
+      {n:'水滴',e:'💧',c:'#74b9ff'},{n:'树叶',e:'🍂',c:'#ff6348'},
+      {n:'花朵',e:'🌸',c:'#ff7675'},{n:'松果',e:'🌰',c:'#c4956a'},
+      {n:'糖果',e:'🍬',c:'#ff9ff3'},{n:'饼干',e:'🍪',c:'#ffd8be'},
+      {n:'铃铛',e:'🔔',c:'#ffd93d'},{n:'蝴蝶结',e:'🎀',c:'#fd79a8'},
+      {n:'钥匙',e:'🔑',c:'#ffeaa7'},{n:'皇冠',e:'👑',c:'#ffd93d'},
+      {n:'宝石',e:'💎',c:'#74b9ff'},{n:'金币',e:'🪙',c:'#ffd93d'},
+    ]
+  },
 ];
 
 // ========== GAME STATE ==========
@@ -466,11 +702,31 @@ let state = {
   magnetActive: 0,
   magnetTarget: null,
   adTimeUsed: false,
+  maxCombo: 0,
+  playerBest: null, // {totalStars,levelsCleared,maxCombo,totalScore}
+  maxCombo: 0,
+  playerBest: null, // {totalStars,levelsCleared,maxCombo,totalScore}
   levelsCleared: 0,
   shakeTimer: 0,
   goosemode: 0,      // intro animation counter
   countdownValue: 3,
   countdownTimer: null,
+  slotGlows: [],      // [{slotIdx,alpha,time}] placement glow effect
+  slotPulse: 0,       // breathing pulse for empty slots
+  landingBounces: [], // [{itemIdx,scale,time}] landing bounce animation
+  achievements: [],   // earned achievement keys
+  achieveToast: null, // {key,alpha,time} current toast
+  dailyMode: false,   // true if playing daily challenge
+  dailyScore: 0,      // best daily score
+  dailyDate: '',      // date of last daily play
+  dragTrail: [],      // [{x,y,alpha}] drag trail particles
+  dragTime: 0,        // how long current item has been dragged
+  comboTexts: [],     // [{text,alpha,x,y,vy}] floating combo text
+  winAnimPhase: 0,    // win animation: 0=none,1=flash,2=bounce,3=fireworks,4=text
+  winAnimTimer: 0,
+  chaosTimer: 0,      // countdown for chaos physics animation
+  gooseBounce: 0,     // goose idle bounce
+  gooseHappy: 0,      // goose happiness 0-1
   scale: 1,
   offsetX: 0,
   offsetY: 0,
@@ -486,6 +742,9 @@ const startScreen = document.getElementById('startScreen');
 const winScreen = document.getElementById('winScreen');
 const loseScreen = document.getElementById('loseScreen');
 const allClearScreen = document.getElementById('allClearScreen');
+const leaderboardScreen = document.getElementById('leaderboardScreen');
+const leaderboardList = document.getElementById('leaderboardList');
+const lbMyRank = document.getElementById('lbMyRank');
 
 // ========== SCALING ==========
 function resize() {
@@ -546,6 +805,64 @@ function drawParticles(ctx){
 }
 
 // ========== INIT LEVEL ==========
+function initLevelDaily(L){
+  clearTimer();
+  if(state.countdownTimer){ clearInterval(state.countdownTimer); state.countdownTimer=null; }
+  if(animFrameId){ cancelAnimationFrame(animFrameId); animFrameId=null; }
+  state.level = L;
+  state.levelIdx = -1;
+  state.phase='countdown';
+  state.goosemode=0; state.countdownValue=3;
+  state.slotGlows=[];state.comboTexts=[];state.winAnimPhase=0;state.winAnimTimer=0;
+  state.landingBounces=[];state.dragTrail=[];state.dragTime=0;state.slotPulse=0;
+  state.achieveToast=null;state.missCount=0;
+  state.chaosTimer=0;state.gooseBounce=0;state.gooseHappy=0;
+  state.maxCombo=0;
+  loadPlayerBest();
+  state.timeLeft = L.time;
+  state.score = 0; state.combo = 0; state.dragItem = null;
+  state.shakeTimer = 0; state.magnetActive = 0; state.magnetTarget = null; state.adTimeUsed = false;
+  state.items = L.slots.map(function(slot, i){
+    var d = L.items[i];
+    var sx = 16 + Math.random()*300;
+    var sy = CONFIG.TOP_H+10 + Math.random()*320;
+    var chaosArcH = 25+Math.random()*40;
+    var chaosDelay = Math.floor(Math.random()*15);
+    var slotStartX = slot.x+(CONFIG.SLOT_SIZE-CONFIG.ITEM_SIZE)/2;
+    var slotStartY = slot.y+(CONFIG.SLOT_SIZE-CONFIG.ITEM_SIZE)/2;
+    return {
+      n:d.n, e:d.e, c:d.c,
+      x: slotStartX, y: slotStartY,
+      scatterX: sx, scatterY: sy,
+      targetX:slot.x, targetY:slot.y, targetSlotIdx:i,
+      placed:false, wobble:0, rotation:0,
+      chaosStartX: slotStartX, chaosStartY: slotStartY,
+      chaosEndX: sx, chaosEndY: sy,
+      chaosArcH: chaosArcH, chaosDelay: chaosDelay,
+    };
+  });
+  resize();
+  hideAllOverlays();
+  drawGame();
+  state.countdownTimer = setInterval(function(){
+    state.countdownValue--;
+    if(state.countdownValue<=0){
+      clearInterval(state.countdownTimer);
+      state.countdownTimer=null;
+      state.phase='chaos';state.chaosTimer=90;
+      for(var ci=0;ci<state.items.length;ci++){
+        var it=state.items[ci];
+        it.chaosStartX=it.x; it.chaosStartY=it.y;
+        it.chaosEndX=it.scatterX; it.chaosEndY=it.scatterY;
+      }
+      startTimer();
+    }
+    drawGame();
+  },600);
+  if(animFrameId) cancelAnimationFrame(animFrameId);
+  animLoop();
+}
+
 function initLevel(idx){
   if(idx>=LEVELS.length){ showAllClear(); return; }
 
@@ -568,29 +885,44 @@ function initLevel(idx){
   state.phase = 'countdown';
   state.goosemode = 0;
   state.countdownValue = 3;
+  state.slotGlows=[];state.comboTexts=[];state.winAnimPhase=0;state.winAnimTimer=0;
+  state.landingBounces=[];state.dragTrail=[];state.dragTime=0;state.slotPulse=0;
+  state.achieveToast=null;state.missCount=0;
+  state.chaosTimer=0;state.gooseBounce=0;state.gooseHappy=0;
+  state.maxCombo=0;
+  // Load saved best
+  loadPlayerBest();
 
-  // Build items: scatter randomly within play area, avoid overlap
-  const margin=10, gap=CONFIG.ITEM_SIZE+6;
-  const playTop=CONFIG.TOP_H+10, playBot=420, playLeft=16, playRight=CONFIG.W-16-CONFIG.ITEM_SIZE;
-  state.items = L.slots.map((slot, i) => {
-    const d = L.items[i];
-    let sx, sy, tries=0, overlapping;
+  // Build items: start at slot positions, scatter on chaos animation
+  var margin=10, gap=CONFIG.ITEM_SIZE+6;
+  var playTop=CONFIG.TOP_H+10, playBot=420, playLeft=16, playRight=CONFIG.W-16-CONFIG.ITEM_SIZE;
+  state.items = L.slots.map(function(slot, i){
+    var d = L.items[i];
+    var sx, sy, tries=0, overlapping;
     do {
       sx = playLeft + Math.random()*(playRight-playLeft);
       sy = playTop + Math.random()*(playBot-playTop);
-      overlapping = state.items.some(other => {
-        const dx=sx-other.x, dy=sy-other.y;
+      overlapping = state.items.some(function(other){
+        var dx=sx-other.scatterX, dy=sy-other.scatterY;
         return Math.sqrt(dx*dx+dy*dy) < gap;
       });
       tries++;
     } while(overlapping && tries<200);
+    var chaosArcH = 25+Math.random()*40;
+    var chaosDelay = Math.floor(Math.random()*15);
+    var slotStartX = slot.x+(CONFIG.SLOT_SIZE-CONFIG.ITEM_SIZE)/2;
+    var slotStartY = slot.y+(CONFIG.SLOT_SIZE-CONFIG.ITEM_SIZE)/2;
     return {
-      ...d, x:sx, y:sy,
+      n:d.n, e:d.e, c:d.c,
+      x: slotStartX, y: slotStartY,
+      scatterX: sx, scatterY: sy,
       targetX:slot.x, targetY:slot.y, targetSlotIdx:i,
-      placed:false, wobble:0,
+      placed:false, wobble:0, rotation:0,
+      chaosStartX: slotStartX, chaosStartY: slotStartY,
+      chaosEndX: sx, chaosEndY: sy,
+      chaosArcH: chaosArcH, chaosDelay: chaosDelay,
     };
   });
-
   resize();
   hideAllOverlays();
   drawGame();
@@ -601,7 +933,13 @@ function initLevel(idx){
     if(state.countdownValue<=0){
       clearInterval(state.countdownTimer);
       state.countdownTimer=null;
-      state.phase='playing';
+      state.phase='chaos';state.chaosTimer=90;
+      // Record current positions and set scatter targets for easing animation
+      for(var ci=0;ci<state.items.length;ci++){
+        var it=state.items[ci];
+        it.chaosStartX=it.x; it.chaosStartY=it.y;
+        it.chaosEndX=it.scatterX; it.chaosEndY=it.scatterY;
+      }
       startTimer();
     }
     drawGame();
@@ -611,7 +949,7 @@ function initLevel(idx){
 function startTimer(){
   clearTimer();
   state.timerInterval = setInterval(()=>{
-    if(state.phase!=='playing') return;
+    if(state.phase!=='playing'&&state.phase!=='chaos') return;
     state.timeLeft--;
     if(state.timeLeft<=0){ state.timeLeft=0; onTimeUp(); }
     if(state.timeLeft<=10) sfxTick();
@@ -645,27 +983,47 @@ function calcStars(){
 
 function onItemPlaced(){
   state.combo++;
+  state.maxCombo = Math.max(state.maxCombo, state.combo);
   const bonus = state.combo>1 ? state.combo*5 : 0;
   state.totalScore += 10 + bonus;
+  // Combo text
+  if(state.combo>=2){
+    state.comboTexts.push({text:'x'+state.combo+'!',alpha:1,x:CONFIG.W/2,y:CONFIG.H/2-40,vy:2});
+  }
+  state.gooseHappy = Math.min(1, state.gooseHappy+.15);
 
   // Check win
   if(state.items.every(it=>it.placed)){
     state.phase='win';
+    state.winAnimPhase=1;state.winAnimTimer=500;
+    state.gooseHappy=1;
     clearTimer();
     const stars=calcStars();
     const timeBonus=Math.floor(state.timeLeft*10);
     state.totalScore += timeBonus;
     state.levelsCleared = Math.max(state.levelsCleared, state.levelIdx+1);
+    if(state.dailyMode){
+      saveDailyBest(stars);
+    } else {
+      savePlayerScore(stars);
+      checkAchievements();
+    }
 
     setTimeout(()=>{
       sfxWin();
       document.getElementById('winStars').textContent = '⭐'.repeat(stars)+'☆'.repeat(3-stars);
-      document.getElementById('winInfo').textContent =
-        `剩余${state.timeLeft}秒 × 10 = ${timeBonus}分\n总分: ${state.totalScore}`;
+      var winMsg = `剩余${state.timeLeft}秒 × 10 = ${timeBonus}分\n总分: ${state.totalScore}`;
+      if(state.dailyMode){
+        winMsg += `\n\n📅 今日最佳: ${state.dailyScore}分\n(每日挑战不计入总进度)`;
+      }
+      document.getElementById('winInfo').textContent = winMsg;
       winScreen.classList.remove('hidden');
       winScreen.classList.add('active');
       const nextBtn = document.getElementById('winNextBtn');
-      if(state.levelIdx>=LEVELS.length-1){
+      if(state.dailyMode){
+        nextBtn.textContent='再来一次每日挑战';
+        nextBtn.onclick=function(){startDailyChallenge();};
+      }else if(state.levelIdx>=LEVELS.length-1){
         nextBtn.textContent='🎉 全部通关!';
         nextBtn.onclick=showAllClear;
       }else{
@@ -681,23 +1039,133 @@ function onItemPlaced(){
 let animFrameId;
 function animLoop(){
   updateParticles();
-  // wobble animation for unplaced items
+
+  // Chaos animation: easing-based scatter (smooth arcs from slot to scatter)
+  if(state.phase==='chaos'){
+    state.chaosTimer--;
+    var duration=90;
+    var elapsed=duration-state.chaosTimer;
+    var allDone=true;
+    for(var ci=0;ci<state.items.length;ci++){
+      var it=state.items[ci];
+      if(it.placed) continue;
+      var localT=Math.max(0,Math.min(1,(elapsed-it.chaosDelay)/(duration-it.chaosDelay)));
+      if(localT<=0){ allDone=false; continue; }
+      var t=easeOutQuart(localT);
+      it.x=it.chaosStartX+(it.chaosEndX-it.chaosStartX)*t;
+      it.y=it.chaosStartY+(it.chaosEndY-it.chaosStartY)*t - Math.sin(localT*Math.PI)*it.chaosArcH;
+      it.rotation=Math.sin(localT*Math.PI*1.5)*(1-localT)*0.3;
+      if(localT<1) allDone=false;
+    }
+    if(state.chaosTimer<=0||allDone){
+      state.phase='playing';
+      for(var cj=0;cj<state.items.length;cj++){
+        var it2=state.items[cj];
+        if(!it2.placed){
+          it2.x=it2.scatterX; it2.y=it2.scatterY;
+          it2.rotation=(Math.random()-.5)*.08;
+        }
+      }
+    }
+  }
+
+  // Wobble for unplaced items
   for(const it of state.items){
-    if(!it.placed && !(state.dragItem===it)){
-      it.wobble = Math.sin(Date.now()/800 + it.x) * .8;
+    if(!it.placed && !(state.dragItem===it) && state.phase!=='chaos' && state.phase!=='countdown'){
+      it.wobble=Math.sin(Date.now()/800+it.x)*.8;
     }
     if(it.placed && it.wobble!==0){
-      it.wobble *= .85;
+      it.wobble*=.85;
       if(Math.abs(it.wobble)<.05) it.wobble=0;
     }
   }
-  // shake timer
+
+  // Slot pulse (breathing)
+  state.slotPulse = (state.slotPulse + .03) % (Math.PI*2);
+
+  // Update landing bounces
+  for(var bi=state.landingBounces.length-1;bi>=0;bi--){
+    state.landingBounces[bi].time-=16;
+    state.landingBounces[bi].scale=1+.25*Math.max(0,state.landingBounces[bi].time/300)*Math.sin(state.landingBounces[bi].time/80);
+    if(state.landingBounces[bi].time<=0) state.landingBounces.splice(bi,1);
+  }
+
+  // Update drag trail
+  if(state.dragItem && state.phase==='playing'){
+    state.dragTime+=16;
+    if(state.dragTime%40===0){
+      state.dragTrail.push({x:state.dragItem.x+CONFIG.ITEM_SIZE/2,y:state.dragItem.y+CONFIG.ITEM_SIZE/2,alpha:.6});
+    }
+  } else { state.dragTime=0; }
+  for(var di=state.dragTrail.length-1;di>=0;di--){
+    state.dragTrail[di].alpha-=.03;
+    state.dragTrail[di].y-=.3;
+    if(state.dragTrail[di].alpha<=0) state.dragTrail.splice(di,1);
+  }
+
+  // Update slot glows
+  for(var gi=state.slotGlows.length-1;gi>=0;gi--){
+    state.slotGlows[gi].time-=16;
+    state.slotGlows[gi].alpha=Math.max(0,state.slotGlows[gi].time/400);
+    if(state.slotGlows[gi].time<=0) state.slotGlows.splice(gi,1);
+  }
+
+  // Update combo texts
+  for(var ti=state.comboTexts.length-1;ti>=0;ti--){
+    var ct=state.comboTexts[ti];
+    ct.y+=ct.vy;ct.vy-=.04;ct.alpha-=.018;
+    if(ct.alpha<=0) state.comboTexts.splice(ti,1);
+  }
+
+  // Win animation phases
+  if(state.winAnimPhase>0){
+    state.winAnimTimer-=16;
+    if(state.winAnimPhase===1 && state.winAnimTimer<=200){
+      state.winAnimPhase=2;state.winAnimTimer=600;
+      for(var wk=0;wk<state.level.slots.length;wk++){
+        var sl=state.level.slots[wk];
+        spawnParticles(sl.x+CONFIG.SLOT_SIZE/2,sl.y+CONFIG.SLOT_SIZE/2,'#ffd93d',8);
+      }
+    }
+    if(state.winAnimPhase===2 && state.winAnimTimer<=300){
+      state.winAnimPhase=3;state.winAnimTimer=800;
+      var colors=['#ff6b6b','#ffd93d','#4ecdc4','#74b9ff','#ff9ff3','#55ef7c'];
+      for(var wk=0;wk<40;wk++){
+        state.particles.push({
+          x:Math.random()*CONFIG.W,y:Math.random()<.5?-10:CONFIG.H+10,
+          color:colors[Math.floor(Math.random()*colors.length)],
+          vx:(Math.random()-.5)*8,vy:(Math.random()-.5)*8-4,
+          life:1,decay:.01+Math.random()*.02,size:3+Math.random()*8,
+        });
+      }
+    }
+    if(state.winAnimPhase===3 && state.winAnimTimer<=400){
+      state.winAnimPhase=4;state.winAnimTimer=1200;
+    }
+    if(state.winAnimPhase===4 && state.winAnimTimer<=0){
+      state.winAnimPhase=0;
+    }
+  }
+
+  // Goose idle
+  if(state.gooseBounce>0)state.gooseBounce*=.9;
+  if(state.gooseHappy>0)state.gooseHappy-=.002;
+
+  // Shake
   if(state.shakeTimer>0) state.shakeTimer--;
   drawGame();
-  if(state.phase==='playing' || state.phase==='countdown'){
-    animFrameId = requestAnimationFrame(animLoop);
+  if(state.phase==='playing'||state.phase==='countdown'||state.phase==='chaos'||state.winAnimPhase>0){
+    animFrameId=requestAnimationFrame(animLoop);
   }
 }
+
+function easeOutBack(t){
+  var c1=1.70158;var c3=c1+1;
+  return 1+c3*Math.pow(t-1,3)+c1*Math.pow(t-1,2);
+}
+function smoothstep(t){return t*t*(3-2*t);}
+function easeOutCubic(t){return 1-Math.pow(1-t,3);}
+function easeOutQuart(t){return 1-Math.pow(1-t,4);}
 
 // ========== DRAWING ==========
 function drawGame(){
@@ -742,7 +1210,7 @@ function drawGame(){
   ctx.textAlign='left';
   ctx.fillStyle='#fff';
   ctx.font=`bold ${ts(15)}px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif`;
-  ctx.fillText(`第${state.levelIdx+1}关 · ${state.level.name}`, ox+ts(50), oy+ts(22));
+  ctx.fillText(state.dailyMode ? `📅 ${state.level.name}` : `第${state.levelIdx+1}关 · ${state.level.name}`, ox+ts(50), oy+ts(22));
   ctx.fillStyle='rgba(255,255,255,.55)';
   ctx.font=`${ts(10)}px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif`;
   ctx.fillText(`${state.level.items.length}个物品 · ${state.level.time}秒`, ox+ts(50), oy+ts(38));
@@ -811,13 +1279,23 @@ function drawGame(){
     const ss=CONFIG.SLOT_SIZE*s;
 
     if(!it.placed){
-      // Empty slot — light filled base + solid border
-      ctx.fillStyle='rgba(255,255,255,.18)';
+      // Empty slot — pulse glow + solid border
+      var pulseAlpha = .12 + .1*Math.sin(state.slotPulse + i*.7);
+      ctx.fillStyle='rgba(255,255,255,'+(.18+pulseAlpha).toFixed(2)+')';
       ctx.beginPath();
       roundRectPath(sx,sy,ss,ss,ts(10));
       ctx.fill();
-      ctx.strokeStyle='rgba(255,255,255,.5)';
-      ctx.lineWidth=ts(2);
+      // Proximity glow: brighter border when drag item is near
+      var proxGlow=0;
+      if(state.dragItem && state.dragItem.targetSlotIdx===i){
+        var pdx=state.dragItem.x+CONFIG.ITEM_SIZE/2-(slot.x+CONFIG.SLOT_SIZE/2);
+        var pdy=state.dragItem.y+CONFIG.ITEM_SIZE/2-(slot.y+CONFIG.SLOT_SIZE/2);
+        var pdist=Math.sqrt(pdx*pdx+pdy*pdy);
+        if(pdist<90) proxGlow=Math.max(0,1-pdist/90);
+      }
+      var slotAlpha = .5 + proxGlow*.5;
+      ctx.strokeStyle='rgba(255,255,255,'+slotAlpha.toFixed(2)+')';
+      ctx.lineWidth=ts(2+proxGlow*2);
       ctx.beginPath();
       roundRectPath(sx,sy,ss,ss,ts(10));
       ctx.stroke();
@@ -852,14 +1330,29 @@ function drawGame(){
   for(const it of drawOrder){
     if(it===state.dragItem) continue; // draw drag item last
     if(it.placed){
-      // Draw in slot — brighter emoji on tinted background
+      // Draw in slot with landing bounce if applicable
       const slot=state.level.slots[it.targetSlotIdx];
       const sx=ox+slot.x*s, sy=oy+slot.y*s+it.wobble*s;
       const ss=CONFIG.SLOT_SIZE*s;
+      // Check for landing bounce
+      var bScale=1;
+      for(var b=0;b<state.landingBounces.length;b++){
+        if(state.landingBounces[b].itemIdx===state.items.indexOf(it)){
+          bScale=state.landingBounces[b].scale;
+          break;
+        }
+      }
+      ctx.save();
+      if(bScale!==1){
+        ctx.translate(sx+ss/2,sy+ss/2);
+        ctx.scale(bScale,bScale);
+        ctx.translate(-(sx+ss/2),-(sy+ss/2));
+      }
       ctx.fillStyle='#fff';
       ctx.font=`${ts(26)}px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif`;
       ctx.textAlign='center';ctx.textBaseline='middle';
       ctx.fillText(it.e, sx+ss/2, sy+ss/2);
+      ctx.restore();
     }else{
       // Draw scattered
       const ix=ox+it.x*s+shakeX, iy=oy+it.y*s+shakeY+it.wobble*s;
@@ -888,8 +1381,118 @@ function drawGame(){
     ctx.setLineDash([]);
   }
 
+  // Achievement toast
+  if(state.achieveToast && state.achieveToast.alpha>0){
+    var at=state.achieveToast;
+    at.time-=16;
+    at.alpha = Math.min(1, at.time>1800 ? (2000-at.time)/200*3 : at.time/800);
+    var atY = oy+CONFIG.H*s/2-ts(80);
+    if(at.time<400) atY += (400-at.time)*(400-at.time)*.05;
+    // Background
+    ctx.fillStyle='rgba(0,0,0,'+(.85*at.alpha)+')';
+    var atW=ts(260), atH=ts(60);
+    roundRect(ox+(CONFIG.W*s-atW)/2, atY, atW, atH, ts(14), true, false);
+    ctx.strokeStyle='rgba(255,255,255,'+(.3*at.alpha)+')';
+    ctx.lineWidth=ts(1.5);
+    roundRect(ox+(CONFIG.W*s-atW)/2, atY, atW, atH, ts(14), false, true);
+    // Icon
+    ctx.fillStyle='#fff';
+    ctx.font=ts(28)+'px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif';
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(at.icon, ox+CONFIG.W*s/2-ts(90), atY+atH/2);
+    // Text
+    ctx.fillStyle=at.color;
+    ctx.font='bold '+ts(14)+'px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(at.name, ox+CONFIG.W*s/2+ts(10), atY+atH/2-ts(8));
+    ctx.fillStyle='rgba(255,255,255,'+(.8*at.alpha)+')';
+    ctx.font=ts(11)+'px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(at.desc, ox+CONFIG.W*s/2+ts(10), atY+atH/2+ts(12));
+    if(at.time<=0) state.achieveToast=null;
+  }
+
+  // Drag trail particles
+  for(var dt=0;dt<state.dragTrail.length;dt++){
+    var tr=state.dragTrail[dt];
+    tr.y+=tr.vy; tr.alpha-=.025;
+    if(tr.alpha<=0) continue;
+    ctx.fillStyle='rgba(255,255,255,'+(tr.alpha*.4)+')';
+    ctx.beginPath();
+    ctx.arc(ox+tr.x*s,oy+tr.y*s,ts(3)*tr.alpha,0,Math.PI*2);
+    ctx.fill();
+  }
+  // Clean dead trails
+  state.dragTrail = state.dragTrail.filter(function(t){return t.alpha>0;});
+
   // Particles
   drawParticles(ctx);
+
+  // Slot glow effects
+  for(var gi=0;gi<state.slotGlows.length;gi++){
+    var gl=state.slotGlows[gi];
+    var sl=state.level.slots[gl.slotIdx];
+    var sx=ox+sl.x*s, sy=oy+sl.y*s, ss=CONFIG.SLOT_SIZE*s;
+    ctx.save();
+    ctx.globalAlpha=gl.alpha*.5;
+    ctx.strokeStyle='#fff';
+    ctx.lineWidth=ts(4);
+    ctx.shadowColor='#fff';
+    ctx.shadowBlur=ts(12);
+    ctx.beginPath();
+    roundRectPath(sx-ts(2),sy-ts(2),ss+ts(4),ss+ts(4),ts(12));
+    ctx.stroke();
+    ctx.shadowBlur=0;
+    ctx.restore();
+  }
+
+  // Combo texts
+  for(var ti=0;ti<state.comboTexts.length;ti++){
+    var ct=state.comboTexts[ti];
+    ctx.save();
+    ctx.globalAlpha=ct.alpha;
+    ctx.fillStyle='#ffd93d';
+    ctx.font=`bold ${ts(28)}px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif`;
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.shadowColor='rgba(255,217,61,.8)';
+    ctx.shadowBlur=ts(16);
+    ctx.fillText(ct.text, ox+ct.x*s, oy+ct.y*s);
+    ctx.shadowBlur=0;
+    ctx.restore();
+  }
+
+  // Goose character
+  var gooseX=ox+CONFIG.W*s/2, gooseY=oy+CONFIG.TOP_H*s-ts(8);
+  var gBounce=state.gooseBounce+Math.sin(Date.now()/600)*ts(4)*(.5+state.gooseHappy);
+  ctx.save();
+  ctx.translate(gooseX, gooseY+gBounce);
+  ctx.font=`${ts(28+state.gooseHappy*8)}px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif`;
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(state.gooseHappy>.8?'\u{1f389}':state.gooseHappy>.3?'\u{1f9c8}':'\u{1f9fa}', 0, 0);
+  ctx.restore();
+
+  // Win animation effects
+  if(state.winAnimPhase>=1){
+    // Screen flash
+    var flashAlpha=state.winAnimPhase===1?Math.max(0,state.winAnimTimer/500)*.6:0;
+    if(flashAlpha>.01){
+      ctx.fillStyle=`rgba(255,255,255,${flashAlpha})`;
+      ctx.fillRect(ox,oy,CONFIG.W*s,CONFIG.H*s);
+    }
+  }
+  if(state.winAnimPhase>=4){
+    // "Zheng Zheng Qi Qi!" text
+    var textAlpha=Math.min(1,state.winAnimTimer/400);
+    var textScale=1+(1-Math.min(1,state.winAnimTimer/800))*.3;
+    ctx.save();
+    ctx.globalAlpha=textAlpha;
+    ctx.fillStyle='#ffd93d';
+    ctx.font=`bold ${ts(36*textScale)}px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif`;
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.shadowColor='rgba(255,217,61,.8)';
+    ctx.shadowBlur=ts(20*textScale);
+    ctx.fillText('\u{6574}\u{6574}\u{9f50}\u{9f50}\u{ff01}', ox+CONFIG.W*s/2, oy+CONFIG.H*s/2-ts(60));
+    ctx.shadowBlur=0;
+    ctx.restore();
+  }
 
   // Countdown / Level transition overlay
   if(state.phase==='countdown'){
@@ -949,15 +1552,6 @@ function drawGame(){
       ctx.textAlign='center';ctx.textBaseline='middle';
       ctx.fillText('🧲', mbx+ts(22), mby+ts(16));
     }
-  }
-  if(state.magnetActive>0){
-    ctx.fillStyle='rgba(255,217,61,.3)';
-    const mbx=ox+CONFIG.W*s-ts(56), mby=oy+CONFIG.TOP_H*s+ts(8);
-    roundRect(mbx,mby,ts(44),ts(32),ts(16),true,false);
-    ctx.fillStyle='#ffd93d';
-    ctx.font=`${ts(10)}px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif`;
-    ctx.textAlign='center';ctx.textBaseline='middle';
-    ctx.fillText(`${state.magnetActive}s`, mbx+ts(22), mby+ts(16));
   }
 }
 
@@ -1081,6 +1675,44 @@ function onMove(e){
   const pos=getPos(e);
   state.dragItem.x=pos.x+state.dragOffX;
   state.dragItem.y=pos.y+state.dragOffY;
+  // Achievement toast
+  if(state.achieveToast && state.achieveToast.alpha>0){
+    var at=state.achieveToast;
+    at.time-=16;
+    at.alpha = Math.min(1, at.time>1800 ? (2000-at.time)/200*3 : at.time/800);
+    var atY = oy+CONFIG.H*s/2-ts(80);
+    if(at.time<400) atY += (400-at.time)*(400-at.time)*.05;
+    // Background
+    ctx.fillStyle='rgba(0,0,0,'+(.85*at.alpha)+')';
+    var atW=ts(260), atH=ts(60);
+    roundRect(ox+(CONFIG.W*s-atW)/2, atY, atW, atH, ts(14), true, false);
+    ctx.strokeStyle='rgba(255,255,255,'+(.3*at.alpha)+')';
+    ctx.lineWidth=ts(1.5);
+    roundRect(ox+(CONFIG.W*s-atW)/2, atY, atW, atH, ts(14), false, true);
+    // Icon
+    ctx.fillStyle='#fff';
+    ctx.font=ts(28)+'px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif';
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(at.icon, ox+CONFIG.W*s/2-ts(90), atY+atH/2);
+    // Text
+    ctx.fillStyle=at.color;
+    ctx.font='bold '+ts(14)+'px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(at.name, ox+CONFIG.W*s/2+ts(10), atY+atH/2-ts(8));
+    ctx.fillStyle='rgba(255,255,255,'+(.8*at.alpha)+')';
+    ctx.font=ts(11)+'px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(at.desc, ox+CONFIG.W*s/2+ts(10), atY+atH/2+ts(12));
+    if(at.time<=0) state.achieveToast=null;
+  }
+
+  // Drag trail particles
+  state.dragTime+=16;
+  if(state.dragTime % 50 === 0){
+    state.dragTrail.push({
+      x:state.dragItem.x+CONFIG.ITEM_SIZE/2+(Math.random()-.5)*10,
+      y:state.dragItem.y+CONFIG.ITEM_SIZE/2+(Math.random()-.5)*10,
+      alpha:.5, vy:-.5-Math.random()
+    });
+  }
   // Clamp to screen bounds
   state.dragItem.x=Math.max(4,Math.min(CONFIG.W-CONFIG.ITEM_SIZE-4,state.dragItem.x));
   state.dragItem.y=Math.max(CONFIG.TOP_H+4,Math.min(CONFIG.H-CONFIG.ITEM_SIZE-4,state.dragItem.y));
@@ -1092,6 +1724,8 @@ function onUp(e){
   if(!state.dragItem || state.phase!=='playing') return;
   const it=state.dragItem;
   state.dragItem=null;
+  state.dragTime=0;
+  state.dragTrail=[];
   canvas.style.cursor='default';
 
   // Check if near target slot
@@ -1105,13 +1739,16 @@ function onUp(e){
     it.placed=true;
     it.x=slot.x + (CONFIG.SLOT_SIZE-CONFIG.ITEM_SIZE)/2;
     it.y=slot.y + (CONFIG.SLOT_SIZE-CONFIG.ITEM_SIZE)/2;
-    sfxCorrect();
+    sfxCorrect(state.combo);
     spawnParticles(slot.x+CONFIG.SLOT_SIZE/2, slot.y+CONFIG.SLOT_SIZE/2, it.c, 12);
+    state.slotGlows.push({slotIdx:it.targetSlotIdx,alpha:1,time:400});
+    state.landingBounces.push({itemIdx:state.items.indexOf(it),scale:1.4,time:350});
     onItemPlaced();
   }else{
     // Return with slight bounce
     sfxWrong();
     state.shakeTimer=8;
+    state.missCount = (state.missCount||0) + 1;
   }
   drawGame();
 }
@@ -1129,8 +1766,45 @@ canvas.addEventListener('touchcancel',onUp);
 document.addEventListener('touchmove',e=>{if(e.target.closest('#game-wrap'))e.preventDefault();},{passive:false});
 
 // ========== UI HELPERS ==========
+
+function earnAchievement(key){
+  if(!state.achievements) state.achievements=[];
+  if(state.achievements.indexOf(key)>=0) return; // already earned
+  state.achievements.push(key);
+  var a = ACHIEVEMENTS[key];
+  state.achieveToast = {key:key, alpha:1, time:2000, name:a.name, desc:a.desc, icon:a.icon, color:a.color};
+  // Save achievements
+  try { localStorage.setItem('goose_achieve', JSON.stringify(state.achievements)); } catch(e) {}
+}
+function loadAchievements(){
+  try {
+    var raw = localStorage.getItem('goose_achieve');
+    state.achievements = raw ? JSON.parse(raw) : [];
+  } catch(e) { state.achievements = []; }
+}
+function checkAchievements(){
+  if(!state.achievements) state.achievements=[];
+  var ratio = state.timeLeft / state.level.time;
+  // First clear
+  if(state.levelsCleared>=1) earnAchievement('first_clear');
+  // Half way
+  if(state.levelsCleared>=12) earnAchievement('half_way');
+  // All clear
+  if(state.levelsCleared>=25) earnAchievement('all_clear');
+  // Perfect clear (>50% time)
+  if(ratio>.5) earnAchievement('perfect_clear');
+  // Speed demon (>70% time)
+  if(ratio>.7) earnAchievement('speed_demon');
+  // Combo king (5+)
+  if(state.maxCombo>=5) earnAchievement('combo_king');
+  // Combo god (10+)
+  if(state.maxCombo>=10) earnAchievement('combo_god');
+  // No miss
+  if((state.missCount||0)===0) earnAchievement('no_miss');
+}
+
 function hideAllOverlays(){
-  [startScreen,winScreen,loseScreen,allClearScreen].forEach(s=>{
+  [startScreen,winScreen,loseScreen,allClearScreen,leaderboardScreen].forEach(s=>{
     s.classList.add('hidden');s.classList.remove('active');
   });
 }
@@ -1138,6 +1812,24 @@ function hideAllOverlays(){
 function updateUI(){ drawGame(); }
 
 // ========== GAME ACTIONS ==========
+function continueGame(){
+  initAudio();
+  hideAllOverlays();
+  state.totalScore = state.playerBest ? state.playerBest.totalScore : 0;
+  state.levelsCleared = state.playerBest ? state.playerBest.levelsCleared : 0;
+  var nextIdx = state.levelsCleared;
+  if(nextIdx >= LEVELS.length) nextIdx = 0;
+  initLevel(nextIdx);
+}
+
+function resetProgress(){
+  if(!confirm('确定要清除所有进度，重新开始吗？')) return;
+  try { localStorage.removeItem('goose_save'); } catch(e) {}
+  try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
+  state.playerBest = {totalStars:0,levelsCleared:0,maxCombo:0,totalScore:0};
+  updateStartButtons();
+}
+
 function startGame(){
   initAudio();
   hideAllOverlays();
@@ -1158,12 +1850,12 @@ function restartLevel(){
 
 // ========== AD PLACEHOLDERS ==========
 // 微信小游戏环境中替换为 wx.createRewardedVideoAd() 等
-function showRewardedAd(reason, callback){
+function showRewardedAd(reason, callback, onCancel){
   // 浏览器模拟：弹confirm代替广告
   if(typeof wx !== 'undefined'){
     // 微信小游戏环境 - 真实广告
     const ad = wx.createRewardedVideoAd({adUnitId:'xxxx'});
-    ad.onClose(res=>{if(res.isEnded)callback();});
+    ad.onClose(res=>{if(res.isEnded)callback();else if(onCancel)onCancel();});
     ad.show().catch(()=>{
       // 广告未准备好，重试
       ad.load().then(()=>ad.show());
@@ -1185,13 +1877,15 @@ function showInterstitialAd(){
 }
 
 function watchAdForTime(){
-  hideAllOverlays();
   showRewardedAd('time', ()=>{
+    hideAllOverlays();
     state.timeLeft += CONFIG.AD_TIME_BONUS;
     state.adTimeUsed = true;
     state.phase = 'playing';
     startTimer();
     drawGame();
+  }, ()=>{
+    // user cancelled - restore lose screen (never hidden)
   });
 }
 
@@ -1223,8 +1917,8 @@ function shareForReward(reason, callback){
 }
 
 function shareForTime(){
-  hideAllOverlays();
   shareForReward('time', function(){
+    hideAllOverlays();
     state.timeLeft += 30;
     state.adTimeUsed = true;
     state.phase = 'playing';
@@ -1234,23 +1928,27 @@ function shareForTime(){
 }
 
 function shareForMagnet(){
+  if(state.phase!=='playing') return;
   shareForReward('magnet', function(){
+    if(state.phase!=='playing') return;
     activateMagnet();
   });
 }
 
 function showAdForMagnet(){
+  if(state.phase!=='playing') return;
   showRewardedAd('magnet', ()=>{
+    if(state.phase!=='playing') return;
     activateMagnet();
   });
 }
 
 function activateMagnet(){
   state.magnetActive = CONFIG.MAGNET_DURATION;
-  // Find closest unplaced item to its target
+  // Find closest unplaced item to its target (skip dragged item)
   let best=null, bestDist=Infinity;
   for(const it of state.items){
-    if(it.placed) continue;
+    if(it.placed || state.dragItem===it) continue;
     const slot=state.level.slots[it.targetSlotIdx];
     const dx=it.x+CONFIG.ITEM_SIZE/2-(slot.x+CONFIG.SLOT_SIZE/2);
     const dy=it.y+CONFIG.ITEM_SIZE/2-(slot.y+CONFIG.SLOT_SIZE/2);
@@ -1262,8 +1960,9 @@ function activateMagnet(){
   // Animate magnet slowly
   if(best){
     const animate=()=>{
-      if(state.magnetActive<=0 || best.placed || state.phase!=='playing'){
-        state.magnetTarget=null;return;
+      if(state.magnetActive<=0 || best.placed || state.phase!=='playing' || state.dragItem===best){
+        if(state.magnetTarget) state.magnetTarget=null;
+        return;
       }
       const slot=state.level.slots[best.targetSlotIdx];
       const tx2=slot.x+(CONFIG.SLOT_SIZE-CONFIG.ITEM_SIZE)/2;
@@ -1273,7 +1972,7 @@ function activateMagnet(){
       const dx2=best.x-tx2, dy2=best.y-ty2;
       if(Math.sqrt(dx2*dx2+dy2*dy2)<CONFIG.SNAP_DIST){
         best.x=tx2;best.y=ty2;best.placed=true;
-        sfxCorrect();
+        sfxCorrect(state.combo);
         spawnParticles(slot.x+CONFIG.SLOT_SIZE/2,slot.y+CONFIG.SLOT_SIZE/2,best.c,12);
         state.magnetTarget=null;
         onItemPlaced();
@@ -1291,6 +1990,10 @@ function showAllClear(){
   hideAllOverlays();
   clearTimer();
   state.phase='idle';
+  // Clear progress on full completion
+  try { localStorage.removeItem('goose_save'); } catch(e) {}
+  state.playerBest.levelsCleared = LEVELS.length;
+  updateStartButtons();
   allClearScreen.classList.remove('hidden');
   allClearScreen.classList.add('active');
 
@@ -1313,6 +2016,213 @@ ctx.textAlign='center';
 ctx.fillText('🦢', state.cssW*dpr/2, state.cssH*dpr/2-20*dpr);
 ctx.font=`${16*dpr}px "PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif`;
 ctx.fillText('收纳大鹅', state.cssW*dpr/2, state.cssH*dpr/2+30*dpr);
+
+
+// ========== LEADERBOARD SYSTEM ==========
+const STORAGE_KEY = 'goose_game_best';
+
+function loadPlayerBest(){
+  try {
+    // Try goose_save first (has most up-to-date levelsCleared)
+    var raw = localStorage.getItem('goose_save');
+    if(!raw) raw = localStorage.getItem(STORAGE_KEY);
+    state.playerBest = raw ? JSON.parse(raw) : {totalStars:0,levelsCleared:0,maxCombo:0,totalScore:0};
+  } catch(e) { state.playerBest = {totalStars:0,levelsCleared:0,maxCombo:0,totalScore:0}; }
+  loadAchievements();
+  updateStartButtons();
+}
+
+function updateStartButtons(){
+  var btnStart = document.getElementById('btnStart');
+  var btnContinue = document.getElementById('btnContinue');
+  var btnReset = document.getElementById('btnReset');
+  var achieveCount = document.getElementById('achieveCount');
+  if(!btnStart || !btnContinue || !btnReset) return;
+  // Update achievement count
+  if(achieveCount && state.achievements && state.achievements.length>0){
+    achieveCount.textContent = '🏆 成就: '+state.achievements.length+'/'+Object.keys(ACHIEVEMENTS).length;
+    achieveCount.style.display = '';
+  } else if(achieveCount) {
+    achieveCount.style.display = 'none';
+  }
+  // Show daily best if available
+  loadDailyBest();
+  var dailyBtn = document.querySelector('button[onclick*="startDailyChallenge"]');
+  if(dailyBtn && state.dailyScore>0){
+    dailyBtn.textContent = '📅 每日挑战 (今日最佳:'+state.dailyScore+'分)';
+  }
+  var saved = state.playerBest;
+  var hasProgress = saved && saved.levelsCleared > 0 && saved.levelsCleared < LEVELS.length;
+  if(hasProgress){
+    btnStart.classList.add('hidden');
+    btnContinue.classList.remove('hidden');
+    btnContinue.textContent = '继续游戏 (第'+(saved.levelsCleared+1)+'关)';
+    btnReset.classList.remove('hidden');
+  } else {
+    btnStart.classList.remove('hidden');
+    btnContinue.classList.add('hidden');
+    btnReset.classList.add('hidden');
+  }
+}
+
+function savePlayerScore(stars){
+  var cur = state.playerBest || {totalStars:0,levelsCleared:0,maxCombo:0,totalScore:0};
+  var newStars = cur.totalStars + stars;
+  var improved = false;
+  if(state.totalScore > cur.totalScore){ cur.totalScore = state.totalScore; improved = true; }
+  if(state.levelsCleared > cur.levelsCleared){ cur.levelsCleared = state.levelsCleared; improved = true; }
+  if(state.maxCombo > cur.maxCombo){ cur.maxCombo = state.maxCombo; improved = true; }
+  if(newStars > cur.totalStars){ cur.totalStars = newStars; improved = true; }
+  if(improved){
+    state.playerBest = cur;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cur)); } catch(e) {}
+    uploadToWeChat(cur);
+  }
+  // Always save level progress (even if score didn't improve)
+  try {
+    var save = state.playerBest ? JSON.parse(JSON.stringify(state.playerBest)) : {totalStars:0,levelsCleared:0,maxCombo:0,totalScore:0};
+    save.levelsCleared = Math.max(save.levelsCleared, state.levelsCleared);
+    save.totalStars = Math.max(save.totalStars, cur.totalStars);
+    localStorage.setItem('goose_save', JSON.stringify(save));
+  } catch(e) {}
+}
+
+function uploadToWeChat(data){
+  if(typeof wx !== 'undefined' && wx.setUserCloudStorage){
+    try {
+      wx.setUserCloudStorage({
+        KVDataList: [{
+          key: STORAGE_KEY,
+          value: JSON.stringify(data)
+        }],
+        success: function(){},
+        fail: function(){}
+      });
+    } catch(e) {}
+  }
+}
+
+function showLeaderboard(){
+  initAudio();
+  hideAllOverlays();
+  leaderboardScreen.classList.remove('hidden');
+  leaderboardScreen.classList.add('active');
+  loadPlayerBest();
+  if(typeof wx !== 'undefined' && wx.getFriendCloudStorage){
+    loadWeChatLeaderboard();
+  } else {
+    renderLocalLeaderboard();
+  }
+}
+
+function hideLeaderboard(){
+  leaderboardScreen.classList.add('hidden');
+  leaderboardScreen.classList.remove('active');
+  startScreen.classList.remove('hidden');
+  startScreen.classList.add('active');
+  drawGame();
+}
+
+function loadWeChatLeaderboard(){
+  leaderboardList.innerHTML = '<div class="lb-loading">加载中...</div>';
+  try {
+    wx.getFriendCloudStorage({
+      keyList: [STORAGE_KEY],
+      success: function(res){
+        var friends = [];
+        if(res.data){
+          for(var i=0;i<res.data.length;i++){
+            var entry = res.data[i];
+            var score = {};
+            try {
+              var kv = entry.KVDataList || [];
+              for(var j=0;j<kv.length;j++){
+                if(kv[j].key === STORAGE_KEY){
+                  score = JSON.parse(kv[j].value);
+                  break;
+                }
+              }
+            } catch(e) {}
+            friends.push({
+              nickname: entry.nickname || '好友'+(i+1),
+              avatarUrl: entry.avatarUrl || '',
+              totalStars: score.totalStars || 0,
+              levelsCleared: score.levelsCleared || 0,
+              maxCombo: score.maxCombo || 0,
+              totalScore: score.totalScore || 0,
+            });
+          }
+        }
+        var selfData = state.playerBest || {totalStars:0,levelsCleared:0,maxCombo:0,totalScore:0};
+        friends.push({
+          nickname: '我',
+          avatarUrl: '',
+          totalStars: selfData.totalStars,
+          levelsCleared: selfData.levelsCleared,
+          maxCombo: selfData.maxCombo,
+          totalScore: selfData.totalScore,
+          isMe: true,
+        });
+        friends.sort(function(a,b){
+          if(b.totalStars !== a.totalStars) return b.totalStars - a.totalStars;
+          if(b.levelsCleared !== a.levelsCleared) return b.levelsCleared - a.levelsCleared;
+          return b.maxCombo - a.maxCombo;
+        });
+        renderLeaderboardList(friends);
+      },
+      fail: function(){
+        leaderboardList.innerHTML = '<div class="lb-loading">获取好友数据失败<br>请检查微信授权</div>';
+      }
+    });
+  } catch(e) {
+    renderLocalLeaderboard();
+  }
+}
+
+function renderLocalLeaderboard(){
+  var selfData = state.playerBest || {totalStars:0,levelsCleared:0,maxCombo:0,totalScore:0};
+  var friends = [{
+    nickname: '我',
+    avatarUrl: '',
+    totalStars: selfData.totalStars,
+    levelsCleared: selfData.levelsCleared,
+    maxCombo: selfData.maxCombo,
+    totalScore: selfData.totalScore,
+    isMe: true,
+  }];
+  renderLeaderboardList(friends);
+}
+
+function renderLeaderboardList(friends){
+  var myRank = '-';
+  var myStars = 0;
+  var html = '';
+  for(var i=0;i<friends.length;i++){
+    var f = friends[i];
+    if(f.isMe){ myRank = '#'+(i+1); myStars = f.totalStars; }
+    var rowClass = f.isMe ? 'lb-row me' : 'lb-row';
+    var avatarHtml = f.avatarUrl
+      ? '<img class="lb-avatar" src="'+f.avatarUrl+'" onerror="this.style.display=\'none\'">'
+      : '<div class="lb-avatar">'+(f.isMe?'🦢':'👤')+'</div>';
+    html += '<div class="'+rowClass+'">'
+      + '<span class="lb-rank">'+(i+1)+'</span>'
+      + avatarHtml
+      + '<span class="lb-name">'+escHtml(f.nickname)+'</span>'
+      + '<span class="lb-stars">⭐'+f.totalStars+'</span>'
+      + '</div>';
+  }
+  leaderboardList.innerHTML = html;
+  lbMyRank.innerHTML = '我的排名: '+myRank+' | ⭐'+myStars+' | 通关'+state.playerBest.levelsCleared+'关';
+}
+
+function escHtml(s){
+  var d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+// Init start buttons on page load
+loadPlayerBest();
 </script>
 </body>
 </html>
